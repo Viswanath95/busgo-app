@@ -4,7 +4,7 @@ A full-stack bus ticket booking platform with real-time seat selection, Razorpay
 
 ## Tech Stack
 
-**Client:** React, TypeScript, Vite, Tailwind CSS, Zustand, TanStack Query
+**Client:** React 19, TypeScript, Vite, Tailwind CSS v4, Zustand (client state), TanStack Query (server state), React Router, React Hook Form + Zod, Axios
 **Server:** Node.js, Express, TypeScript, Prisma ORM
 **Database:** PostgreSQL (Neon, serverless)
 **Cache / Seat Locks:** Redis (Upstash, via ioredis)
@@ -19,6 +19,50 @@ busgo/
 ├── server/       Express + TypeScript + Prisma backend
 ├── screenshots/  Proof-of-work screenshots
 └── README.md
+
+```
+
+## Frontend
+
+### Routes
+
+| Path | Page | Notes |
+|---|---|---|
+| `/` | Home | Hero with the search form |
+| `/login` | Login | Form validation, redirects back to the page the user wanted |
+| `/register` | Register | Logs the user in straight after sign-up |
+| `/search?from=&to=&date=&passengers=&time=` | Search results | Bus cards with time-of-day filters |
+| `/schedules/:scheduleId/seats` | Seat map | Placeholder until Day 8 |
+
+### State management
+
+State is split by what it is, and each kind has its own tool:
+
+| What | Tool | Why |
+|---|---|---|
+| Who is logged in (`user`, `token`) | Zustand `authStore`, persisted to `localStorage` | Survives a page refresh |
+| Search form (`from`, `to`, `date`, `passengers`) | Zustand `searchStore`, persisted | The form remembers your last search |
+| Selected seats and passenger names | Zustand `seatStore`, **not** persisted | Seat locks expire after 10 minutes, so a saved selection would go stale |
+| Bus search results | TanStack Query | Loading, error and cache handling for data that lives on the server |
+
+The search results page keeps its search in the **URL**, so results can be refreshed, bookmarked and shared. The store only remembers the form for next time.
+
+### API client
+
+`lib/api.ts` is one Axios instance with two interceptors:
+- **Request:** attaches `Authorization: Bearer <token>` to every request when the user is logged in.
+- **Response:** if a request with a token gets a `401` (an expired 7-day token), the user is logged out automatically. Login and register calls are excluded, because a wrong password is also a `401`.
+
+`getErrorMessage()` turns the server's two error shapes (`{ error }` and `{ error: "Validation failed", details }`) into one readable message.
+
+### Forms
+
+Login, register and search use React Hook Form with Zod schemas that mirror the server's rules, so users see errors instantly and the server still validates every request. Register has an extra "confirm password" field that is never sent to the server.
+
+### Design tokens
+
+Colors and the Inter font are defined once in `index.css` using Tailwind v4's `@theme` block, which creates classes like `bg-brand`, `bg-cta` and `text-cta-text`. Tailwind v4 does not read `tailwind.config.js` by default.
+
 
 ## API Endpoints
 
@@ -45,6 +89,8 @@ busgo/
 | `to` | Yes | Destination city (case-insensitive) |
 | `date` | Yes | Travel date in `YYYY-MM-DD` format |
 | `time` | No | `morning` (5–11), `afternoon` (12–17), or `night` (18–23) |
+
+The response is `{ "results": [...], "count": n }`.
 
 ### Seat status
 
@@ -190,9 +236,10 @@ Generating a PDF and sending an email take seconds, so they don't run inside the
    - `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` — test-mode keys from the Razorpay dashboard (Test mode → Account & Settings → API Keys → Generate Key). Never commit real keys.
     - `SMTP_USER` and `SMTP_PASS` — a Gmail address and a Gmail **app password** (Google Account → Security → 2-Step Verification → App passwords). Optional: if they're empty, tickets are still generated but not emailed.
     - `PORT` — defaults to 5000
-5. `cd server && npx prisma migrate dev` — creates all 7 tables on Neon
-6. `npx prisma db seed` — populates 3 routes, 6 buses, 240 seats, 42 schedules
-7. Run both dev servers separately: `npm run dev` in `client/` and `npm run dev` in `server/`
+5. Copy `client/.env.example` to `client/.env`. It has one value, `VITE_API_URL=http://localhost:5000/api`, which is where the client finds the API.
+6. `cd server && npx prisma migrate dev` — creates all 7 tables on Neon
+7. `npx prisma db seed` — populates 3 routes, 6 buses, 240 seats, 42 schedules
+8. Run both dev servers separately: `npm run dev` in `client/` (http://localhost:5173) and `npm run dev` in `server/`
 
 Requires **Node 22.12 or newer** (pg-boss). The first server start also creates a `pgboss` schema in the database for the job queue; Prisma only manages the `public` schema.
 
@@ -214,6 +261,8 @@ Schedules cover 7 days from the day the seed was run. If searches return nothing
 - [x] **Day 4** — Redis seat locking with atomic `SET NX EX`, lock/unlock APIs with ownership checks (Lua compare-and-delete), all-or-nothing multi-seat locking, concurrency verified with two simultaneous requests (one `200`, one `409`)
 - [x] **Day 5** — Razorpay test-mode integration: server-priced orders, HMAC-SHA256 signature verification, atomic booking write with `prisma.$transaction()`, idempotent verify, `(scheduleId, seatId)` unique constraint as a database-level double-booking guard
 - [x] **Day 6** — Async e-tickets: pg-boss job queue on PostgreSQL (retries, per-booking dedupe, tuned to let a serverless database sleep), PDFKit ticket with QR code, Nodemailer email with the PDF attached, authenticated ticket download endpoints; `/verify` no longer waits for PDF or email work
+- [x] **Day 7** — React frontend foundation: three Zustand stores (auth and search persisted), Axios client with token and expiry interceptors, validated login and register forms (React Hook Form + Zod), search form and results page powered by TanStack Query with time-of-day filters, brand design tokens in Tailwind v4
+
 
  ## Screenshots
 
@@ -268,4 +317,23 @@ Schedules cover 7 days from the day the seed was run. If searches return nothing
 
 **Background worker log**
 ![Worker log](screenshots/day6-worker-log.png)
+
+**Job queue table (pgboss.job)**
+![pg-boss job table](screenshots/day6-pgboss-job-table.png)
+
+### Frontend
+
+**Home page with the search form**
+![Home search](screenshots/day7-home-search.png)
+
+**Register form validation**
+![Register validation](screenshots/day7-register-validation.png)
+
+**Search results (mobile)**
+![Search mobile](screenshots/day7-search-mobile.png)
+
+**Login persisted in the browser**
+![Auth persistence](screenshots/day7-auth-persist.png)
+
+
 

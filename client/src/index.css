@@ -1,1 +1,22 @@
 @import "tailwindcss";
+
+/* BusGo design tokens. Tailwind v4 reads these and creates classes like bg-brand, text-cta-text */
+@theme {
+  --font-sans: "Inter", system-ui, sans-serif;
+
+  --color-brand: #3c3489;
+  --color-brand-light: #eeedfe;
+  --color-brand-dark: #221f5c;
+
+  --color-cta: #ba7517;
+  --color-cta-text: #412402;
+
+  --color-seat-available: #8cdabe;
+  --color-seat-selected: #5f51e8;
+  --color-seat-locked: #ef9f27;
+  --color-seat-booked: #f6a4a0;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
