@@ -18,7 +18,7 @@ export default function Navbar() {
                 <div className="flex items-center gap-4 text-sm">
                     {user ? (
                         <>
-                            {isAdmin && (
+                            {isAdmin() && (
                                 <span className="rounded-full bg-brand-light px-2 py-0.5 text-xs font-semibold text-brand-dark">
                                     Admin
                                 </span>

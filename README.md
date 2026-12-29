@@ -8,7 +8,7 @@ A full-stack bus ticket booking platform with real-time seat selection, Razorpay
 **Server:** Node.js, Express, TypeScript, Prisma ORM
 **Database:** PostgreSQL (Neon, serverless)
 **Cache / Seat Locks:** Redis (Upstash, via ioredis)
-**Payments:** Razorpay (test mode)
+**Payments:** Razorpay (test mode), Razorpay Checkout popup on the client
 **Background jobs:** pg-boss (job queue on PostgreSQL)
 **Tickets:** PDFKit + qrcode (PDF with QR), Nodemailer (Gmail SMTP)
 **Infra (planned):** Vercel (client), Render (server)
@@ -32,7 +32,10 @@ busgo/
 | `/login` | Login | Form validation, redirects back to the page the user wanted |
 | `/register` | Register | Logs the user in straight after sign-up |
 | `/search?from=&to=&date=&passengers=&time=` | Search results | Bus cards with time-of-day filters |
-| `/schedules/:scheduleId/seats` | Seat map | Placeholder until Day 8 |
+| `/schedules/:scheduleId/seats` | Seat map | Login required. Live seat grid, hold countdown, passenger names, Pay |
+| `/booking/success?bookingId=&pnr=` | Booking confirmed | Login required. Shows the PNR and the ticket download |
+
+Logged-out visitors who open a protected page are sent to the login page and brought back afterwards.
 
 ### State management
 
@@ -42,8 +45,10 @@ State is split by what it is, and each kind has its own tool:
 |---|---|---|
 | Who is logged in (`user`, `token`) | Zustand `authStore`, persisted to `localStorage` | Survives a page refresh |
 | Search form (`from`, `to`, `date`, `passengers`) | Zustand `searchStore`, persisted | The form remembers your last search |
-| Selected seats and passenger names | Zustand `seatStore`, **not** persisted | Seat locks expire after 10 minutes, so a saved selection would go stale |
+| Chosen bus, selected seats, passenger names, lock expiry times | Zustand `seatStore`, persisted to `sessionStorage` | A refresh in the middle of booking doesn't lose the seats you hold. It clears when the tab closes, and seats whose lock has already expired are dropped on load |
 | Bus search results | TanStack Query | Loading, error and cache handling for data that lives on the server |
+| Seat availability | TanStack Query, polled every 10 seconds | The map stays live without a manual refresh |
+| Ticket status after booking | TanStack Query, polled every 2 seconds until ready | The PDF is made by a background job |
 
 The search results page keeps its search in the **URL**, so results can be refreshed, bookmarked and shared. The store only remembers the form for next time.
 
@@ -59,10 +64,53 @@ The search results page keeps its search in the **URL**, so results can be refre
 
 Login, register and search use React Hook Form with Zod schemas that mirror the server's rules, so users see errors instantly and the server still validates every request. Register has an extra "confirm password" field that is never sent to the server.
 
+### Seat map and booking flow
+
+```
+Pick a seat → lock it on the server → enter passenger names → Pay
+   → create-order → Razorpay popup → verify → success page → ticket download
+```
+
+**Seat map (`SeatMap`)**
+- Seats are drawn per deck in rows, with an aisle gap after the second seat.
+- Colours: green is available, blue is yours, orange is held by someone else, red is booked.
+- Availability comes from `GET /api/schedules/:id/seats` and refreshes itself every 10 seconds, and again right after every lock or unlock.
+- **Each click locks that seat straight away** with `POST /api/seats/lock`. The seat joins the local selection only after the server confirms. If another user got it first, the server answers `409` and the user sees a message instead.
+- Deselecting updates the screen first and tells the server in the background (an optimistic update).
+- If the server reports one of your seats as booked or held by someone else (for example in a tab left open while another window booked it), the seat is dropped from your selection and you are told.
+- A user can hold up to 6 seats at a time.
+
+**Hold countdown (`CountdownTimer`)**
+- Shows how long the earliest-expiring seat is still held, and turns red in the last minute.
+- When a hold runs out, the seat is removed from the selection and the server is told to release it. The server's Redis locks expire on their own, so the timer only keeps the screen honest.
+- After `create-order` the server extends every lock to 15 minutes, and the countdown moves to match.
+
+**Payment (`BookingSummary`)**
+1. `POST /api/payments/create-order` sends only seat ids and passenger names. **The client never sends a price**, the server calculates it.
+2. The Razorpay Checkout popup opens. Its script is loaded on demand, only when the user pays.
+3. After a successful payment, `POST /api/payments/verify` sends Razorpay's three values, and the server checks the signature and writes the booking.
+4. The seat selection is cleared and the user lands on the success page.
+
+Failure handling:
+- Closing the popup shows "Payment cancelled". The seats stay held until the timer runs out.
+- A failed payment inside the popup can be retried there with another method. The retry uses the same order.
+- If the money is taken but the confirmation request fails (for example a network drop), the page shows **Retry confirming my booking**. This is safe because `verify` is idempotent: the server returns the same PNR instead of creating a second booking.
+
+**Success page (`BookingSuccess`)**
+- Shows the PNR, then asks `GET /api/bookings/:id/ticket` every 2 seconds until the background worker has finished the PDF (it gives up after about a minute).
+- The download goes through Axios, because a plain link cannot send the login token. The PDF is fetched as a blob and saved as `BusGo-<PNR>.pdf`.
+
 ### Design tokens
 
-Colors and the Inter font are defined once in `index.css` using Tailwind v4's `@theme` block, which creates classes like `bg-brand`, `bg-cta` and `text-cta-text`. Tailwind v4 does not read `tailwind.config.js` by default.
+Colors and the Inter font are defined once in `index.css` using Tailwind v4's `@theme` block, which creates classes like `bg-brand`, `bg-cta`, `text-cta-text` and `bg-seat-available`. Tailwind v4 does not read `tailwind.config.js` by default.
 
+### Testing payments (Razorpay test mode)
+
+No real money moves in test mode. On an India account, international cards are not enabled, so Razorpay's common `4111 1111 1111 1111` card is rejected. Use one of these instead:
+
+- **UPI:** the UPI ID `success@razorpay` always succeeds, and `failure@razorpay` always fails.
+- **Card:** `5267 3181 8797 5449` (Mastercard), any future expiry, any CVV, any 6-digit OTP.
+- Any 10-digit mobile number starting with 6 to 9 works in the popup.
 
 ## API Endpoints
 
@@ -236,12 +284,12 @@ Generating a PDF and sending an email take seconds, so they don't run inside the
    - `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` — test-mode keys from the Razorpay dashboard (Test mode → Account & Settings → API Keys → Generate Key). Never commit real keys.
     - `SMTP_USER` and `SMTP_PASS` — a Gmail address and a Gmail **app password** (Google Account → Security → 2-Step Verification → App passwords). Optional: if they're empty, tickets are still generated but not emailed.
     - `PORT` — defaults to 5000
-5. Copy `client/.env.example` to `client/.env`. It has one value, `VITE_API_URL=http://localhost:5000/api`, which is where the client finds the API.
+5. Copy `client/.env.example` to `client/.env`. It has one value, `VITE_API_URL=http://localhost:5000/api`, which is where the client finds the API.The Razorpay key is not needed here, because the server sends the public key id with each order.
 6. `cd server && npx prisma migrate dev` — creates all 7 tables on Neon
 7. `npx prisma db seed` — populates 3 routes, 6 buses, 240 seats, 42 schedules
 8. Run both dev servers separately: `npm run dev` in `client/` (http://localhost:5173) and `npm run dev` in `server/`
 
-Requires **Node 22.12 or newer** (pg-boss). The first server start also creates a `pgboss` schema in the database for the job queue; Prisma only manages the `public` schema.
+Requires **Node 22.12 or newer** (pg-boss). The first server start also creates a `pgboss` schema in the database for the job queue; Prisma only manages the `public` schema.The browser needs internet access to load Razorpay's checkout script when you pay.
 
 ## Demo Data
 
@@ -262,6 +310,7 @@ Schedules cover 7 days from the day the seed was run. If searches return nothing
 - [x] **Day 5** — Razorpay test-mode integration: server-priced orders, HMAC-SHA256 signature verification, atomic booking write with `prisma.$transaction()`, idempotent verify, `(scheduleId, seatId)` unique constraint as a database-level double-booking guard
 - [x] **Day 6** — Async e-tickets: pg-boss job queue on PostgreSQL (retries, per-booking dedupe, tuned to let a serverless database sleep), PDFKit ticket with QR code, Nodemailer email with the PDF attached, authenticated ticket download endpoints; `/verify` no longer waits for PDF or email work
 - [x] **Day 7** — React frontend foundation: three Zustand stores (auth and search persisted), Axios client with token and expiry interceptors, validated login and register forms (React Hook Form + Zod), search form and results page powered by TanStack Query with time-of-day filters, brand design tokens in Tailwind v4
+- [x] **Day 8** — Complete booking flow in the browser: live seat map polling every 10 seconds, seats locked on click through the Redis API, hold countdown with automatic release, passenger names and server-priced total, Razorpay Checkout popup, retry path for a failed confirmation, success page with PNR and authenticated ticket download; tested with two users on the same bus.
 
 
  ## Screenshots
@@ -334,6 +383,31 @@ Schedules cover 7 days from the day the seed was run. If searches return nothing
 
 **Login persisted in the browser**
 ![Auth persistence](screenshots/day7-auth-persist.png)
+
+### Booking flow
+
+**Live seat map with booked seats in red**
+![Seat map](screenshots/day8-seat-map.png)
+
+**Two users on the same bus: seats held by one show orange for the other**
+![First user](screenshots/day8-first-user.png)
+![Second user](screenshots/day8-second-user.png)
+
+**Seats selected, hold countdown and passenger names**
+![Seats selected](screenshots/day8-seats-selected.png)
+
+**Razorpay test checkout**
+![Razorpay popup](screenshots/day8-razorpay-popup.png)
+
+**Booking confirmed with PNR**
+![Booking success](screenshots/day8-booking-success.png)
+
+**Downloaded ticket PDF**
+![Ticket PDF](screenshots/day8-ticket-pdf.png)
+
+**BookingItem rows created by the booking**
+![Booking items](screenshots/day8-booking-items.png)
+
 
 
 

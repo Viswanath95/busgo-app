@@ -28,3 +28,38 @@ export interface SearchResponse {
     results: ScheduleSearchResult[];
     count: number;
 }
+
+export type DECK = "LOWER" | "UPPER";
+export type SeatStatusValue = "available" | "booked" | "locked";
+
+export interface SeatStatus {
+    seatId: string;
+    seatNumber: string;
+    deck: DECK;
+    status: SeatStatusValue;
+    lockedByYou?: boolean;
+}
+
+export interface LockSeatsResponse {
+    seatIds: string[];
+    expiresInSeconds: number;
+}
+
+export interface CreateOrderResponse {
+    orderId: string;
+    amount: number; // in paise
+    currency: string;
+    keyId: string;
+    expiresInSeconds: number;
+}
+
+export interface VerifyPaymentResponse {
+    bookingId: string;
+    pnr: string;
+}
+
+export interface TicketStatusResponse {
+    status: "processing" | "ready";
+    downloadUrl?: string;
+    message?: string;
+}

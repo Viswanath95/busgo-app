@@ -15,7 +15,7 @@ export default function BusCard({ schedule }: { schedule: ScheduleSearchResult }
     const departed = new Date(schedule.departureTime).getTime() < Date.now();
 
     const selectSeats = () => {
-        setSchedule(schedule.id); // a different bus clears any earlier seat selection
+        setSchedule(schedule); // keeps the bus details and fare; a different bus clears earlier seats
         navigate(`/schedules/${schedule.id}/seats`);
     }
 
